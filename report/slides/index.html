@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="vi" data-themes="tokyo-night,catppuccin-mocha,dracula,nord,corporate-clean">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memory Systems for AI Agent — Day18 Track3</title>
+<link rel="stylesheet" href="assets/fonts.css">
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" id="theme-link" href="assets/themes/tokyo-night.css">
+<link rel="stylesheet" href="assets/animations/animations.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="tpl-mem">
+<div class="deck">
+
+<!-- ================= 1. COVER ================= -->
+<section class="slide" data-title="Cover">
+  <p class="kicker">Day18 · Track3 · Memory Systems for AI Agent</p>
+  <h1 class="h1" style="margin-top:60px">Agent nhớ được gì,<br><span class="gradient-text">và nhớ với giá bao nhiêu?</span></h1>
+  <p class="lede" style="max-width:1400px">Hồ sơ bền vững <span class="fn">User.md</span> + compact memory so với baseline chỉ nhớ trong thread — đo bằng cùng một giao thức, offline và xác định.</p>
+  <div class="grid g4" style="margin-top:56px">
+    <div class="kpi"><div class="v">0.00→1.00</div><div class="l">Cross-session recall, Baseline → Advanced (cả Standard và Stress)</div></div>
+    <div class="kpi"><div class="v good">−59%</div><div class="l">Prompt tokens ở thread dài (Stress: 21 484 → 8 772), 8 lần compact</div></div>
+    <div class="kpi"><div class="v bad">+86%</div><div class="l">Prompt tokens ở hội thoại ngắn (Standard: 10 863 → 20 216) — cái giá phải trả</div></div>
+    <div class="kpi"><div class="v">51/51</div><div class="l">test pass · benchmark chạy hai lần cho kết quả giống hệt</div></div>
+  </div>
+  <div class="speaker"><div class="av"></div><div><b>Trần Thái Hưng · 2A202603557</b><span>K5 · Level L34 · Track3 · Day18 — bài cá nhân</span></div></div>
+  <div class="deck-footer"><span class="mono">#memory #agent #benchmark</span><span class="slide-number" data-current="1" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Chào mọi người. Hôm nay mình trình bày bài lab Day18: xây hai agent offline, một <strong>Baseline</strong> chỉ nhớ trong thread và một <strong>Advanced</strong> có hồ sơ User.md cùng compact memory.</p>
+    <p>Mình muốn nói thẳng câu hỏi cốt lõi: agent nhớ được gì, và <strong>nhớ với giá bao nhiêu</strong>. Bốn con số trên màn hình là tóm tắt: recall từ 0 lên 1, prompt giảm 59% ở thread dài — nhưng <strong>tăng 86% ở hội thoại ngắn</strong>. Con số cuối cùng mình sẽ quay lại ở phần đánh giá, vì nó cho thấy nén không miễn phí.</p>
+    <p>Cấu trúc bài: bài toán, kiến trúc, từng phương thức kèm lý do chọn, bộ đo, kết quả, ưu nhược và hướng cải thiện. Mình sẽ chỉ rõ tên hàm và class để ai muốn soi code thì soi được.</p>
+  </aside>
+</section>
+
+<!-- ================= 2. AGENDA ================= -->
+<section class="slide" data-title="Lộ trình">
+  <p class="kicker">// lộ trình</p>
+  <h2 class="h2">Logic của bài: <span class="accent">vấn đề → phương thức → phép đo → kết luận</span></h2>
+  <div style="margin-top:30px">
+    <div class="row-a"><span class="num">01</span><span class="t">Bài toán đặt ra</span><span class="d">Quên qua phiên · prompt phình theo lịch sử · fact đổi và nhiễu</span><span class="m">tr. 3</span></div>
+    <div class="row-a"><span class="num">02</span><span class="t">Kiến trúc ba lớp nhớ</span><span class="d"><span class="fn">AdvancedAgent._reply_offline</span> — pipeline mỗi lượt</span><span class="m">tr. 4–5</span></div>
+    <div class="row-a"><span class="num">03</span><span class="t">Phương thức + lý do chọn</span><span class="d"><span class="fn">UserProfileStore</span> · <span class="fn">extract_profile_updates</span> · <span class="fn">CompactMemoryManager</span></span><span class="m">tr. 6–8</span></div>
+    <div class="row-a"><span class="num">04</span><span class="t">Baseline đối chứng</span><span class="d"><span class="fn">BaselineAgent</span> · <span class="fn">compose_offline_reply</span> dùng chung — biến độc lập duy nhất là phạm vi nhớ</span><span class="m">tr. 9</span></div>
+    <div class="row-a"><span class="num">05</span><span class="t">Bộ đo đánh giá</span><span class="d"><span class="fn">run_agent_benchmark</span> · <span class="fn">recall_points</span> · <span class="fn">heuristic_quality</span> · sáu chỉ số</span><span class="m">tr. 10</span></div>
+    <div class="row-a"><span class="num">06</span><span class="t">Kết quả và đánh giá tổng quan</span><span class="d">Hai bảng Standard / Stress · ưu – nhược · độ tin cậy của số liệu</span><span class="m">tr. 11–13</span></div>
+    <div class="row-a"><span class="num">07</span><span class="t">Đề xuất cải thiện</span><span class="d">Held-out eval · forbidden check · confidence · importance-aware compaction · decay</span><span class="m">tr. 14</span></div>
+  </div>
+  <div class="deck-footer"><span class="mono">roadmap</span><span class="slide-number" data-current="2" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Lộ trình đi theo đúng logic của bài. Đầu tiên là vấn đề: mình định nghĩa ba vấn đề cụ thể, mỗi vấn đề có một con số để đo.</p>
+    <p>Sau đó là giải pháp: kiến trúc ba lớp nhớ, rồi ba phương thức tương ứng ba class và hàm chính. Với mỗi phương thức mình sẽ nói <strong>vì sao chọn nó thay vì phương án khác</strong>.</p>
+    <p>Rồi tới Baseline, vì một phép đo chỉ có nghĩa khi đối chứng được thiết kế đúng. Sau cùng là bộ đo, kết quả, ưu nhược và hướng cải thiện. Phần độ tin cậy ở trang 13 mình coi là quan trọng nhất cho một buổi nói chuyện giữa các bạn làm kỹ thuật.</p>
+  </aside>
+</section>
+
+<!-- ================= 3. PROBLEM ================= -->
+<section class="slide roomy" data-title="Bài toán">
+  <p class="kicker">// 01 · bài toán</p>
+  <h2 class="h2">Ba vấn đề, mỗi vấn đề có <span class="accent">một con số để đo</span></h2>
+  <div class="grid g3">
+    <div class="card card-accent">
+      <h4>① Quên qua phiên</h4>
+      <p>LLM không giữ trạng thái: sang thread mới là mất tên, nơi ở, nghề, style trả lời.</p>
+      <p class="mt-s"><b>Đo bằng:</b> Cross-session recall — hỏi trong <i>thread mới</i> ngay sau khi học.</p>
+      <p class="mt-s"><b>Baseline:</b> <span class="bad">0.00</span> ở cả Standard và Stress.</p>
+    </div>
+    <div class="card card-accent">
+      <h4>② Prompt phình theo lịch sử</h4>
+      <p>Gửi lại toàn bộ lịch sử mỗi lượt ⇒ tổng prompt tăng bậc hai theo số lượt (tổng độ dài các prefix).</p>
+      <p class="mt-s"><b>Đo bằng:</b> Prompt tokens processed.</p>
+      <p class="mt-s"><b>Baseline, Stress:</b> <span class="bad">21 484</span> prompt token cho 2 587 token hội thoại — gấp ~8,3 lần.</p>
+    </div>
+    <div class="card card-accent">
+      <h4>③ Fact đổi theo thời gian, kèm nhiễu</h4>
+      <p>Correction: Đà Nẵng → Huế, backend → MLOps. Nhiễu: câu đùa "product manager", nơi đi họp "Hà Nội", câu hỏi chứa địa danh cũ.</p>
+      <p class="mt-s"><b>Đo bằng:</b> response phải có giá trị <i>hiện tại</i> và <i>không</i> chứa giá trị cũ.</p>
+    </div>
+  </div>
+  <div class="grid g2 mt-l">
+    <div class="card card-soft">
+      <h4>Ràng buộc kỹ thuật của đề</h4>
+      <ul>
+        <li>Offline, xác định, không API key / mạng (<span class="fn">force_offline=True</span>).</li>
+        <li>Chỉ sửa 4 module: <span class="fn">memory_store</span> · <span class="fn">agent_baseline</span> · <span class="fn">agent_advanced</span> · <span class="fn">benchmark</span>.</li>
+        <li>Giữ interface: <span class="fn">reply(user_id, thread_id, message) → {"response": str}</span>.</li>
+        <li>Không đưa <span class="fn">expected_contains</span> vào agent; người chấm có thể đổi tên, ID, cách diễn đạt.</li>
+      </ul>
+    </div>
+    <div class="card card-soft">
+      <h4>Hai dataset cố định</h4>
+      <ul>
+        <li><b>Standard:</b> 10 conversation, 101 lượt, 14 câu recall — nhiều correction nhỏ, hội thoại ngắn.</li>
+        <li><b>Stress:</b> 1 conversation, 16 lượt <i>rất dài</i>, 3 câu recall — ép compact xảy ra nhiều lần, có correction và nhiễu.</li>
+        <li>Mỗi câu recall chạy trong một thread hoàn toàn mới.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="strip"><b>Câu hỏi nghiên cứu:</b> giữ được fact đúng qua phiên với prompt thấp hơn không — và chi phí của bộ nhớ bắt đầu có lợi từ độ dài hội thoại nào?</div>
+  <div class="deck-footer"><span class="mono">problem</span><span class="slide-number" data-current="3" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Ba vấn đề. Một: LLM không có trạng thái, nên sang thread mới là quên hết. Baseline của mình đạt đúng 0.00 recall — đó là mốc đối chứng.</p>
+    <p>Hai: nếu ta gửi lại cả lịch sử mỗi lượt thì tổng prompt tăng bậc hai. Ở Stress, Baseline xử lý hơn hai mươi mốt nghìn prompt token cho khoảng hai nghìn năm trăm token hội thoại thực — gấp khoảng tám lần.</p>
+    <p>Ba: fact thay đổi. Người dùng đính chính nơi ở, nghề; lại có câu đùa và nơi đi họp. Nếu lưu nguyên văn rồi tìm theo từ khoá, agent sẽ trả lời lẫn cả giá trị cũ và mới — vừa có chuỗi đúng vừa sai ý nghĩa.</p>
+    <p>Ràng buộc: offline, xác định, và agent không được thấy đáp án kỳ vọng. Câu hỏi nghiên cứu nằm ở dải cuối: nén bắt đầu có lợi từ độ dài nào.</p>
+  </aside>
+</section>
+
+<!-- ================= 4. ARCHITECTURE ================= -->
+<section class="slide roomy" data-title="Kiến trúc">
+  <p class="kicker">// 02 · kiến trúc</p>
+  <h2 class="h2">Ba lớp nhớ — mỗi lớp trả lời <span class="accent">một câu hỏi khác nhau</span></h2>
+  <div class="grid g3">
+    <div class="card card-accent">
+      <h4>L1 · Within-session (recent)</h4>
+      <p class="dim2" style="font-size:16px">sống: một thread · RAM</p>
+      <p class="mt-s"><span class="fn">CompactMemoryManager.state[thread]["messages"]</span></p>
+      <p class="mt-s">Giữ <b>nguyên văn</b> <span class="fn">keep_messages</span> tin cuối (mặc định 4).</p>
+      <p class="mt-s"><b>Trả lời:</b> "người dùng vừa nói gì?" — follow-up cần ngữ cảnh gần.</p>
+    </div>
+    <div class="card card-accent">
+      <h4>L2 · Compact (summary)</h4>
+      <p class="dim2" style="font-size:16px">sống: một thread · RAM</p>
+      <p class="mt-s"><span class="fn">state[thread]["summary"]</span> = <b>Facts</b> + <b>Gist</b></p>
+      <p class="mt-s">Tạo bởi <span class="fn">summarize_messages</span>, gộp qua <span class="fn">_merge_summaries</span> mỗi lần nén.</p>
+      <p class="mt-s"><b>Trả lời:</b> "trước đó đã nói gì?" với số token nhỏ.</p>
+    </div>
+    <div class="card card-accent">
+      <h4>L3 · Persistent (User.md)</h4>
+      <p class="dim2" style="font-size:16px">sống: qua phiên, qua instance · đĩa</p>
+      <p class="mt-s"><span class="fn">state/profiles/&lt;slug&gt;-&lt;hash&gt;/User.md</span> do <span class="fn">UserProfileStore</span> quản lý.</p>
+      <p class="mt-s">Mỗi field một dòng, chỉ giữ <b>giá trị hiện tại</b>.</p>
+      <p class="mt-s"><b>Trả lời:</b> "người này là ai?" — fact ổn định theo user.</p>
+    </div>
+  </div>
+  <div class="grid g2 mt-l">
+    <div class="card card-soft">
+      <h4>Baseline chỉ có một lớp</h4>
+      <p><span class="fn">SessionState.messages</span> (RAM, theo cặp user–thread). Không User.md, không summary: sang thread mới là quên, và thread dài thì gửi lại tất cả.</p>
+    </div>
+    <div class="card card-soft">
+      <h4>Vì sao tách persistent khỏi summary?</h4>
+      <p>Summary chết cùng thread và RAM; <span class="fn">User.md</span> còn nguyên khi tạo <span class="fn">AdvancedAgent</span> mới. Nén lịch sử và nhớ người dùng là <b>hai việc</b>, nên cần hai cơ chế — một lớp không thay được lớp kia.</p>
+    </div>
+  </div>
+  <div class="strip good-s">Fact ổn định được ghi vào <span class="fn">User.md</span> <b>ngay khi trích được</b> (không chờ nén); phần Facts trong summary chỉ giúp chính thread đó vẫn thấy fact sau khi tin gốc đã bị nén.</div>
+  <div class="deck-footer"><span class="mono">architecture</span><span class="slide-number" data-current="4" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Kiến trúc Advanced có ba lớp. L1 là recent: vài tin gần nhất, giữ nguyên văn. L2 là summary của phần cũ, có hai phần: Facts là những gì đã trích được, và Gist là vài đoạn trích rất ngắn. L3 là User.md trên đĩa.</p>
+    <p>Điểm mình muốn nhấn: persistent khác summary. Summary nằm trên RAM, theo thread. Nếu chỉ có summary thì tạo agent mới là mất hết. Test cross-session kiểm đúng điều này: tạo instance mới, thread mới, vẫn phải nhớ.</p>
+    <p>Baseline chỉ có đúng một lớp, nên so sánh hai agent là so sánh có hay không có hai lớp còn lại.</p>
+  </aside>
+</section>
+
+<!-- ================= 5. PIPELINE ================= -->
+<section class="slide roomy" data-title="Pipeline mỗi lượt">
+  <p class="kicker">// 02 · pipeline <span class="fn">AdvancedAgent._reply_offline</span></p>
+  <h2 class="h2">Sáu bước mỗi lượt — <span class="accent">thứ tự là một quyết định thiết kế</span></h2>
+  <div class="grid g3">
+    <div class="card card-accent"><h4>① Trích fact</h4><p><span class="fn">extract_profile_updates(message)</span> → dict <i>field → giá trị</i>. Bỏ câu hỏi, nhiễu, mệnh đề phủ định.</p></div>
+    <div class="card card-accent"><h4>② Ghi hồ sơ</h4><p><span class="fn">_update_profile(user_id, updates)</span> → thay đúng dòng của field; <b>chỉ ghi file khi nội dung đổi</b>.</p></div>
+    <div class="card card-accent"><h4>③ Thêm tin của user</h4><p><span class="fn">compact_memory.append(key, "user", msg)</span> — có thể kích hoạt nén ngay tại đây.</p></div>
+    <div class="card card-accent"><h4>④ Đo prompt của lượt</h4><p><span class="fn">_estimate_prompt_context_tokens</span> = <i>User.md + summary + recent</i>; tin hiện tại đã nằm trong recent nên chỉ tính <b>một lần</b>.</p></div>
+    <div class="card card-accent"><h4>⑤ Sinh response</h4><p><span class="fn">_offline_response</span> → <span class="fn">compose_offline_reply</span>(message, facts) với <span class="fn">facts</span> = <span class="fn">_profile_facts(user)</span>: trả lời từ hồ sơ, không đoán.</p></div>
+    <div class="card card-accent"><h4>⑥ Append assistant + counter</h4><p><span class="fn">thread_tokens</span> += est(msg) + est(resp); <span class="fn">thread_prompt_tokens</span> += prompt của bước ④.</p></div>
+  </div>
+  <div class="grid g2 mt-l">
+    <div>
+      <p class="code-label">// token ngữ cảnh của một lượt</p>
+<div class="code"><span class="n">prompt_tokens</span> = <span class="f">estimate_tokens</span>(profile_store.<span class="f">read_text</span>(user_id))
+              + <span class="f">estimate_tokens</span>(context[<span class="s">"summary"</span>])
+              + <span class="f">sum</span>(<span class="f">estimate_tokens</span>(m[<span class="s">"content"</span>]) <span class="k">for</span> m <span class="k">in</span> context[<span class="s">"messages"</span>])</div>
+    </div>
+    <div class="card card-soft">
+      <h4>Vì sao ghi hồ sơ <i>trước</i> khi trả lời?</h4>
+      <p>"Mình tên là X. Mình tên gì?" trong <b>cùng một tin</b> vẫn trả lời đúng. Khoá thread nội bộ là <span class="fn">user_id\x00thread_id</span> ⇒ hai user trùng tên thread không lẫn lịch sử.</p>
+    </div>
+  </div>
+  <div class="strip">Hai counter <b>độc lập</b>: <span class="fn">token_usage</span> chỉ cộng user + assistant mỗi lượt (không lặp lịch sử); <span class="fn">prompt_token_usage</span> cộng ngữ cảnh thực dùng. Prompt ≠ token hội thoại — đó là chỗ lỗi đếm đôi hay xảy ra, và <span class="fn">test_advanced_conversation_token_accounting</span> kiểm đúng điều này.</div>
+  <div class="deck-footer"><span class="mono">agent_advanced.py</span><span class="slide-number" data-current="5" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Đây là xương sống của Advanced, hàm <span class="mono">_reply_offline</span>. Sáu bước, và thứ tự không ngẫu nhiên.</p>
+    <p>Trích fact và ghi hồ sơ nằm <strong>trước</strong> khi sinh câu trả lời, nên nếu người dùng vừa kể vừa hỏi trong cùng một tin thì vẫn trả lời đúng. Ghi hồ sơ chỉ chạm file khi nội dung thực sự đổi — vừa tránh ghi thừa vừa không làm hỏng một hồ sơ viết tay.</p>
+    <p>Bước bốn là chỗ định nghĩa chi phí: User.md cộng summary cộng recent. Tin hiện tại đã nằm trong recent rồi nên không cộng lần hai — lỗi đếm đôi này rất dễ mắc.</p>
+    <p>Khoá thread gồm cả user_id, nên hai người dùng cùng đặt tên thread "chat" cũng không lẫn.</p>
+  </aside>
+</section>
+
+<!-- ================= 6. PERSISTENT PROFILE ================= -->
+<section class="slide" data-title="Phương thức A: User.md">
+  <p class="kicker">// 03A · persistent memory</p>
+  <h2 class="h2"><span class="fn" style="font-size:.8em">UserProfileStore</span> — hồ sơ có cấu trúc, <span class="accent">mỗi field một dòng</span></h2>
+  <table class="tbl">
+    <tr><th style="width:34%">Cách lưu</th><th>Ưu</th><th>Nhược</th><th style="width:90px">Chọn</th></tr>
+    <tr><td>Dict trên RAM</td><td>Nhanh, đơn giản</td><td>Mất khi tạo instance mới ⇒ <b>không phải</b> persistent</td><td class="bad">✗</td></tr>
+    <tr><td>Lưu nguyên câu khẳng định, recall theo từ khoá</td><td>Dễ cài, không cần rule trích</td><td>Correction giữ cả giá trị cũ lẫn mới ⇒ trả lời sai ý; file phình</td><td class="bad">✗</td></tr>
+    <tr class="pick"><td>Field có cấu trúc: <span class="fn">- Nhãn: giá trị</span></td><td>Correction = thay <b>đúng một dòng</b>; file nhỏ; đọc/sửa bằng mắt; <span class="fn">edit_text</span> kiểm thử được</td><td>Phải viết rule trích fact</td><td class="good">✓</td></tr>
+  </table>
+  <div class="grid g2 mt-m" style="gap:26px">
+    <div>
+      <p class="code-label">// path_for — ID không thể thoát khỏi root</p>
+<div class="code"><span class="n">slug</span>   = _UNSAFE_PATH_CHARS.<span class="f">sub</span>(<span class="s">"_"</span>, raw).<span class="f">strip</span>(<span class="s">"_"</span>)[:<span class="n">40</span>]
+<span class="n">digest</span> = hashlib.<span class="f">sha256</span>(raw.<span class="f">encode</span>()).<span class="f">hexdigest</span>()[:<span class="n">10</span>]  <span class="c"># hash ID GỐC</span>
+<span class="n">path</span>   = root / <span class="s">f"{slug}-{digest}"</span> / <span class="s">"User.md"</span>
+<span class="k">if not</span> path.<span class="f">resolve</span>().<span class="f">is_relative_to</span>(root.<span class="f">resolve</span>()):
+    <span class="k">raise</span> <span class="f">ValueError</span>(...)</div>
+      <p class="code-label" style="margin-top:14px">// _update_profile — thay đúng dòng, gộp field dạng danh sách</p>
+<div class="code"><span class="n">prefix</span> = <span class="s">f"- {PROFILE_FIELDS[key]}: "</span>
+<span class="k">if</span> idx <span class="k">is not None and</span> key <span class="k">in</span> _LIST_FIELDS:
+    value = <span class="f">_merge_items</span>(old_value, value)   <span class="c"># không ghi đè</span>
+lines[idx] = prefix + value                   <span class="c"># hoặc append</span>
+<span class="k">if</span> updated != original: store.<span class="f">write_text</span>(user_id, updated)</div>
+    </div>
+    <div>
+      <p class="code-label">// state/profiles/dungct-&lt;hash&gt;/User.md</p>
+<div class="code"># Hồ sơ người dùng
+- Tên: DũngCT
+- Nơi ở hiện tại: Huế
+- Nghề nghiệp hiện tại: MLOps engineer
+- Style trả lời mong muốn: ngắn gọn, ...
+- Mối quan tâm kỹ thuật: Python, AI ứng dụng, ...</div>
+      <div class="card card-soft mt-m">
+        <h4>Quyết định thiết kế</h4>
+        <ul>
+          <li><b>slug + hash:</b> <span class="fn">a/b</span> ≠ <span class="fn">a_b</span>, <span class="fn">User</span> ≠ <span class="fn">user</span> (Windows không phân biệt hoa/thường) — hai user không bao giờ chung file.</li>
+          <li><b>_merge_items:</b> "ngắn gọn, bullet" + "ngắn gọn, 3 bullet" → "ngắn gọn, 3 bullet": một câu nhắc ngắn không xoá style đã lưu.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="deck-footer"><span class="mono">memory_store.py · agent_advanced.py</span><span class="slide-number" data-current="6" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Phương thức đầu tiên: hồ sơ bền vững. Có ba cách. Dict RAM thì loại ngay vì không sống qua instance mới. Lưu nguyên câu rồi tìm từ khoá thì dễ nhưng đúng chỗ đau của correction: giá trị cũ và mới cùng nằm trong file.</p>
+    <p>Mình chọn field có cấu trúc, mỗi field một dòng. Correction chỉ là thay đúng dòng đó, nên file không bao giờ chứa giá trị cũ. Hàm <span class="mono">_update_profile</span> chỉ ghi khi nội dung đổi, và với field dạng danh sách như style hay interests thì gộp thay vì ghi đè.</p>
+    <p>Về an toàn đường dẫn: <span class="mono">path_for</span> làm sạch ID thành slug, gắn thêm hash của ID gốc để hai user khác nhau không bao giờ trùng file, rồi kiểm tra lần cuối bằng <span class="mono">is_relative_to</span>. Các test <span class="mono">../../outside</span> và <span class="mono">C:/outside</span> kiểm đúng điều này.</p>
+  </aside>
+</section>
+
+<!-- ================= 7. EXTRACTION ================= -->
+<section class="slide" data-title="Phương thức B: trích fact">
+  <p class="kicker">// 03B · fact extraction</p>
+  <h2 class="h2"><span class="fn" style="font-size:.8em">extract_profile_updates</span> — lọc <span class="accent">trước</span> khi khớp pattern</h2>
+  <div class="flow">
+    <div class="step"><span class="n">01</span><b>Tách câu</b><p><span class="fn">split_sentences</span><br>(helper cho sẵn)</p></div>
+    <div class="step"><span class="n">02</span><b>Bỏ câu hỏi</b><p><span class="fn">_is_question</span>: dấu <i>?</i> hoặc từ hỏi ở <i>cuối</i> câu</p></div>
+    <div class="step"><span class="n">03</span><b>Tách mệnh đề</b><p><span class="fn">_CLAUSE_SPLIT</span>: <i>, ; : chứ nhưng</i></p></div>
+    <div class="step"><span class="n">04</span><b>Lọc mệnh đề</b><p><span class="fn">_NEGATION</span> · <span class="fn">_NOISE</span> · <span class="fn">_LOCATION_NOISE</span></p></div>
+    <div class="step"><span class="n">05</span><b>Khớp field</b><p><span class="fn">_extract_location</span> · <span class="fn">_extract_profession</span> · <span class="fn">_first_match</span></p></div>
+  </div>
+  <table class="tbl sm mt-m">
+    <tr><th style="width:52%">Đầu vào</th><th style="width:18%">Kết quả</th><th>Vì sao</th></tr>
+    <tr><td>"Mình đang ở Huế phải không?"</td><td class="num">{}</td><td>Câu hỏi không bao giờ thành fact</td></tr>
+    <tr><td>"Mình không còn ở Đà Nẵng, giờ mình chuyển sang sống ở Huế."</td><td class="num">location = Huế</td><td>Mệnh đề phủ định bị bỏ; mệnh đề sau khớp</td></tr>
+    <tr><td>"Hà Nội chỉ là nơi đi họp, mình không sống ở đó."</td><td class="num">{}</td><td><span class="fn">chỉ là</span> + <span class="fn">họp</span> ⇒ nhiễu; mệnh đề sau phủ định</td></tr>
+    <tr><td>"Product manager chỉ là câu đùa, nghề của mình vẫn là backend engineer."</td><td class="num">profession = backend engineer</td><td>Tách mệnh đề: bỏ nửa đùa, <b>giữ nửa thật</b></td></tr>
+    <tr><td>"…cập nhật từ Huế sang Đà Nẵng." · "Lúc đầu mình nói hiện ở Huế…"</td><td class="num">location = Đà Nẵng</td><td><span class="fn">_MOVE_PATTERN</span> lấy địa danh cuối; <span class="fn">_OLD_MARKER</span> bỏ mốc cũ</td></tr>
+    <tr><td>"Mình làm sạch benchmark." · "Mình đang làm backend engineer cho startup AI."</td><td class="num">profession = backend engineer</td><td>"làm X" chỉ nhận khi X chứa từ nghề (<span class="fn">_ROLE_WORDS</span>)</td></tr>
+  </table>
+  <div class="grid g2 mt-m" style="gap:22px">
+    <div class="card card-soft"><h4>Vì sao rule, không phải LLM?</h4><p>Đề ràng buộc offline + xác định + không API key. Rule cho kết quả lặp lại và <b>kiểm thử được từng mệnh đề</b>.</p></div>
+    <div class="card card-soft"><h4>Vì sao lọc ở mức <i>mệnh đề</i>?</h4><p>Lọc cả câu sẽ bỏ luôn phần đúng của câu pha trộn ("…chỉ là câu đùa, nghề của mình vẫn là…"). Mức mệnh đề giữ phần đúng, bỏ phần nhiễu.</p></div>
+  </div>
+  <div class="deck-footer"><span class="mono">memory_store.py</span><span class="slide-number" data-current="7" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Phương thức thứ hai là trích fact — phần quyết định chất lượng nhất. Mình lọc trước rồi mới khớp pattern. Bước hai bỏ câu hỏi: nhiều câu hỏi trong dữ liệu không có dấu hỏi, nên mình nhìn từ để hỏi ở <strong>cuối câu</strong> chứ không phải bất kỳ đâu; nếu không, câu "chưa chuyển đi đâu cả" bị coi nhầm là câu hỏi.</p>
+    <p>Bước ba và bốn là điểm mình thấy đáng giá nhất: tách mệnh đề rồi mới lọc phủ định và nhiễu. Ví dụ dòng thứ tư: nửa đầu là câu đùa bị bỏ, nửa sau là nghề thật vẫn được giữ. Nếu lọc ở mức câu thì mất cả hai.</p>
+    <p>Hai dòng cuối là các lỗi mình bắt được khi dò thủ công với Stress, mình sẽ nói thêm ở trang 13. Lý do dùng rule thay vì LLM: đề yêu cầu offline và xác định.</p>
+  </aside>
+</section>
+
+<!-- ================= 8. COMPACT ================= -->
+<section class="slide" data-title="Phương thức C: compact">
+  <p class="kicker">// 03C · compact memory</p>
+  <h2 class="h2"><span class="fn" style="font-size:.8em">CompactMemoryManager.append</span> — nén theo vị trí, <span class="accent">giữ fact theo nội dung</span></h2>
+  <table class="tbl">
+    <tr><th style="width:34%">Cách nén</th><th>Ưu</th><th>Nhược</th><th style="width:90px">Chọn</th></tr>
+    <tr><td>Xoá tin cũ</td><td>Giảm token mạnh nhất</td><td>Mất fact — đề ghi rõ không đủ điểm về tính đúng</td><td class="bad">✗</td></tr>
+    <tr><td>Nối nguyên văn tin cũ vào summary</td><td>Không mất gì</td><td>Không giảm prompt ⇒ không chứng minh được lợi ích</td><td class="bad">✗</td></tr>
+    <tr class="pick"><td>Summary hai phần: <b>Facts</b> (trích) + <b>Gist</b> (60 ký tự đầu, có trần)</td><td>Giữ fact qua nhiều lần nén; summary ngắn hơn phần thay thế</td><td>Nội dung không-phải-fact bị rút gọn mạnh</td><td class="good">✓</td></tr>
+  </table>
+  <div class="grid g2 mt-m" style="gap:26px">
+    <div>
+      <p class="code-label">// append — điều kiện nén và việc nén</p>
+<div class="code"><span class="k">if</span> <span class="f">len</span>(messages) &gt; keep <span class="k">and</span> <span class="f">self</span>.<span class="f">_context_tokens</span>(thread) &gt; <span class="f">self</span>.threshold_tokens:
+    cut = <span class="f">len</span>(messages) - keep
+    older, recent = messages[:cut], messages[cut:]
+    thread[<span class="s">"summary"</span>] = <span class="f">_merge_summaries</span>(
+        thread[<span class="s">"summary"</span>], <span class="f">summarize_messages</span>(older))
+    thread[<span class="s">"messages"</span>] = recent      <span class="c"># NGUYÊN VĂN</span>
+    thread[<span class="s">"compactions"</span>] += <span class="n">1</span></div>
+      <p class="code-label" style="margin-top:14px">// summary sau nhiều lần nén (Facts sống sót)</p>
+<div class="code">Facts:
+- Tên: Ngọc An
+Gist:
+- user: Mình tên là Ngọc An.
+- user: Bối cảnh kỹ thuật để kiểm tra lịch sử dài. Bối cảnh kỹ…</div>
+    </div>
+    <div class="stack">
+      <div class="card card-soft"><h4>Vì sao hai điều kiện?</h4><p><b>Vượt ngưỡng</b> mà <b>có phần cũ</b> (<span class="fn">len &gt; keep</span>). Nhờ vế sau, counter chỉ tăng khi thật sự có lịch sử bị nén; một tin quá dài không gây nén vô nghĩa.</p></div>
+      <div class="card card-soft"><h4>Vì sao <span class="fn">_merge_summaries</span>?</h4><p>Gộp với summary <i>trước đó</i> thay vì tóm tắt lại chỉ phần vừa loại: fact ở đầu hội thoại sống sót qua nhiều lần nén, còn Gist có trần nên summary không phình.</p></div>
+      <div class="card card-soft"><h4>Ngưỡng là điều kiện kích hoạt, không phải trần</h4><p>Khi recent tự nó đã vượt ngưỡng thì không nén thêm được — đúng theo hợp đồng.</p></div>
+    </div>
+  </div>
+  <div class="deck-footer"><span class="mono">memory_store.py</span><span class="slide-number" data-current="8" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Phương thức thứ ba: nén lịch sử. Xoá tin cũ thì giảm token nhưng mất fact. Nối nguyên văn thì không mất gì nhưng cũng không giảm gì — vô nghĩa. Mình chọn summary hai phần: Facts lấy từ bộ trích fact, Gist chỉ giữ sáu mươi ký tự đầu của vài tin gần nhất và có trần.</p>
+    <p>Điều kiện nén có hai vế: vượt ngưỡng token <em>và</em> còn nhiều hơn keep tin. Vế thứ hai quan trọng: nó bảo đảm counter chỉ tăng khi thật sự có phần cũ để nén.</p>
+    <p>Điểm kỹ thuật chính là <span class="mono">_merge_summaries</span>: mỗi lần nén, mình gộp với summary trước chứ không viết lại. Test <span class="mono">repeated_compaction</span> kiểm đúng điều này: tên "Ngọc An" nói ở tin đầu vẫn còn sau hơn hai mươi lần nén.</p>
+  </aside>
+</section>
+
+<!-- ================= 9. BASELINE ================= -->
+<section class="slide" data-title="Baseline đối chứng">
+  <p class="kicker">// 04 · đối chứng</p>
+  <h2 class="h2"><span class="fn" style="font-size:.8em">BaselineAgent</span> — chỉ khác Advanced ở <span class="accent">phạm vi nhớ</span></h2>
+  <table class="tbl">
+    <tr><th style="width:24%">Thành phần</th><th style="width:38%">Baseline</th><th>Advanced</th></tr>
+    <tr><td>Nguồn fact khi trả lời</td><td><span class="fn">SessionState.facts</span> — rút từ <b>chính thread</b>, thread mới rỗng</td><td><span class="fn">User.md</span> — đọc lại từ đĩa</td></tr>
+    <tr><td>Prompt mỗi lượt</td><td>Toàn bộ lịch sử thread (tin hiện tại tính một lần)</td><td>User.md + summary + recent</td></tr>
+    <tr><td>Compaction</td><td>0 (<span class="fn">compaction_count</span> luôn 0)</td><td>Theo ngưỡng</td></tr>
+    <tr><td>Memory file</td><td>0 byte (<span class="fn">memory_file_size</span> = 0, không tạo User.md)</td><td>Tăng theo số fact</td></tr>
+    <tr><td>Khoá session</td><td colspan="2"><span class="fn">user_id\x00thread_id</span> — cùng cách ở cả hai agent</td></tr>
+  </table>
+  <div class="grid g2 mt-m" style="gap:26px">
+    <div>
+      <p class="code-label">// _reply_offline (Baseline) — đếm prompt = cả lịch sử</p>
+<div class="code">session.messages.<span class="f">append</span>({<span class="s">"role"</span>: <span class="s">"user"</span>, <span class="s">"content"</span>: message})
+session.facts.<span class="f">update</span>(<span class="f">extract_profile_updates</span>(message))
+prompt_tokens = <span class="f">sum</span>(<span class="f">estimate_tokens</span>(m[<span class="s">"content"</span>])
+                    <span class="k">for</span> m <span class="k">in</span> session.messages)   <span class="c"># gồm tin hiện tại</span>
+response = <span class="f">compose_offline_reply</span>(message, session.facts)</div>
+    </div>
+    <div class="card card-accent">
+      <h4>Dùng chung để phép so sánh công bằng</h4>
+      <p><span class="fn">estimate_tokens</span> · <span class="fn">extract_profile_updates</span> · <span class="fn">compose_offline_reply</span> · <span class="fn">asked_fields</span>.</p>
+      <p class="mt-s">Nếu hai agent trả lời bằng hai logic khác nhau thì chênh lệch recall có thể đến từ <i>cách nói</i>, không phải <i>cách nhớ</i>. Dùng chung ⇒ <b>biến độc lập duy nhất là nguồn fact và cách quản lý ngữ cảnh</b>.</p>
+    </div>
+  </div>
+  <div class="strip warn-s"><b>Yêu cầu cho đối chứng:</b> Baseline phải <i>nhớ trong thread đang dùng</i>. Nếu nó quên cả ở đó thì so với Advanced mất nghĩa; nếu nó đọc User.md thì hai hệ thống không còn khác phạm vi nhớ.</div>
+  <div class="deck-footer"><span class="mono">agent_baseline.py</span><span class="slide-number" data-current="9" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Baseline là nhóm đối chứng, nên mình thiết kế sao cho nó khác Advanced đúng một thứ: phạm vi nhớ. Nó vẫn trích fact và trả lời bằng đúng hàm <span class="mono">compose_offline_reply</span> mà Advanced dùng; chỉ khác là fact của nó nằm trong session và biến mất khi sang thread mới.</p>
+    <p>Cũng vì vậy cách đếm prompt khác nhau: Baseline gửi lại cả lịch sử mỗi lượt, còn Advanced gửi profile, summary và recent.</p>
+    <p>Hai điều kiện của một đối chứng tốt nằm ở dải dưới: Baseline phải nhớ được trong thread đang dùng, và không được chạm vào User.md. Test <span class="mono">baseline_same_thread_and_fresh_thread</span> kiểm cả hai.</p>
+  </aside>
+</section>
+
+<!-- ================= 10. METRICS ================= -->
+<section class="slide" data-title="Bộ đo">
+  <p class="kicker">// 05 · bộ đo đánh giá</p>
+  <h2 class="h2">Một giao thức, <span class="accent">sáu chỉ số</span>, hai agent</h2>
+  <div class="grid g-4060" style="gap:26px">
+    <div>
+      <p class="code-label">// run_agent_benchmark — giao thức</p>
+<div class="code"><span class="k">for</span> conv <span class="k">in</span> conversations:
+    <span class="k">for</span> turn <span class="k">in</span> conv[<span class="s">"turns"</span>]:           <span class="c"># thread học</span>
+        agent.<span class="f">reply</span>(user, <span class="s">f"{id}-train"</span>, turn)
+    <span class="k">for</span> i, q <span class="k">in</span> <span class="f">enumerate</span>(conv[<span class="s">"recall_questions"</span>]):
+        ans = agent.<span class="f">reply</span>(user,
+              <span class="s">f"{id}-recall-{i}"</span>,           <span class="c"># thread MỚI</span>
+              q[<span class="s">"question"</span>])[<span class="s">"response"</span>]
+        <span class="f">recall_points</span>(ans, q[<span class="s">"expected_contains"</span>])
+                                   <span class="c"># expected chỉ vào hàm chấm</span></div>
+      <div class="card card-soft mt-m">
+        <h4>Vì sao thiết kế như vậy?</h4>
+        <ul>
+          <li><b>Thread recall mới:</b> cô lập đúng "nhớ chéo phiên"; hỏi trong thread học thì Baseline nhớ nhờ lịch sử.</li>
+          <li><b>Cộng cả thread recall</b> vào mọi counter: chi phí hỏi cũng là chi phí.</li>
+          <li><b>State tạm:</b> <span class="fn">TemporaryDirectory</span> + <span class="fn">dataclasses.replace(config, state_dir=…)</span> cho từng suite và agent ⇒ chạy lại luôn bắt đầu sạch.</li>
+        </ul>
+      </div>
+    </div>
+    <div>
+      <table class="tbl sm">
+        <tr><th>Chỉ số</th><th>Định nghĩa</th></tr>
+        <tr><td>Agent tokens only</td><td>Σ est(user) + est(assistant) mọi lượt, gồm recall; <b>không</b> cộng lịch sử lặp lại</td></tr>
+        <tr><td>Prompt tokens processed</td><td>Σ ngữ cảnh thực dùng mỗi lượt (Baseline: cả lịch sử; Advanced: profile + summary + recent)</td></tr>
+        <tr><td>Cross-session recall</td><td><span class="fn">recall_points</span>: NFC + <span class="fn">casefold</span>; đủ chuỗi = 1, một phần = 0.5, không có = 0; trung bình theo câu</td></tr>
+        <tr><td>Response quality 0–5</td><td><span class="fn">heuristic_quality</span> = 4·coverage + 0.5·không rỗng + 0.5·(≤300 ký tự); hai khoản thưởng chỉ khi coverage &gt; 0</td></tr>
+        <tr><td>Memory growth (bytes)</td><td>Σ <span class="fn">file_size</span> User.md mọi user: sau − trước. Baseline = 0</td></tr>
+        <tr><td>Compactions</td><td>Σ <span class="fn">compaction_count</span> trên mọi thread học và recall</td></tr>
+      </table>
+      <div class="card card-soft mt-m">
+        <h4>Ví dụ chấm một câu recall</h4>
+        <p><b>Hỏi:</b> "Mình tên gì và đồ uống yêu thích là gì?" · <span class="fn">expected_contains</span> = ["DũngCT", "cà phê sữa đá"]</p>
+        <p class="mt-s"><b>Response:</b> "Mình nhớ — Tên: DũngCT; Đồ uống yêu thích: cà phê sữa đá."</p>
+        <p class="mt-s">→ <span class="fn">recall_points</span> = <b class="good">1</b> (đủ 2/2) · <span class="fn">heuristic_quality</span> = 4·1 + 0.5 + 0.5 = <b class="good">5.0</b></p>
+        <p class="mt-s dim">Nếu response chỉ có "DũngCT": coverage 0.5 ⇒ recall = <b>0.5</b>, quality = 4·0.5 + 0.5 + 0.5 = <b>3.0</b>. Nếu không có gì: cả hai = 0.</p>
+      </div>
+    </div>
+  </div>
+  <div class="strip warn-s"><b>Phạm vi phép đo:</b> token là ước lượng <span class="fn">ceil(len/4)</span>, không phải hoá đơn API · recall so khớp chuỗi, không đánh giá ngữ nghĩa · quality là heuristic · offline là mô phỏng xác định để kiểm chứng kiến trúc memory.</div>
+  <div class="deck-footer"><span class="mono">benchmark.py</span><span class="slide-number" data-current="10" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Bộ đo. Giao thức là điều mình cẩn thận nhất. Sau mỗi conversation, mỗi câu recall được hỏi trong một thread hoàn toàn mới. Đó mới là "nhớ chéo phiên" — nếu hỏi ngay trong thread học thì Baseline cũng trả lời được.</p>
+    <p>Mọi lượt, kể cả lượt recall, đều được cộng vào token, prompt và compaction. State của mỗi suite và mỗi agent nằm trong thư mục tạm riêng, nên chạy lại hai lần phải ra cùng kết quả. Danh sách expected chỉ đi vào hàm chấm điểm, không bao giờ vào agent.</p>
+    <p>Sáu chỉ số ở bảng bên phải. Mình muốn nhấn mạnh ba giới hạn: token là ước lượng bốn ký tự một token; recall là so khớp chuỗi; còn quality là heuristic do mình tự định nghĩa nên không nên đọc như điểm ngữ nghĩa.</p>
+  </aside>
+</section>
+
+<!-- ================= 11. RESULTS ================= -->
+<section class="slide roomy" data-title="Kết quả">
+  <p class="kicker">// 06 · kết quả · <span class="fn">lab/results/benchmark.txt</span></p>
+  <h2 class="h2">Recall lên 1.00 ở cả hai suite — <span class="accent">chi phí prompt đảo chiều theo độ dài</span></h2>
+  <p class="code-label" style="margin:0 0 4px">STANDARD — 10 conversation · 101 lượt · 14 câu recall</p>
+  <table class="tbl sm">
+    <tr><th>Agent</th><th class="num">Agent tokens</th><th class="num">Prompt tokens</th><th class="num">Recall</th><th class="num">Quality</th><th class="num">Memory growth</th><th class="num">Compactions</th></tr>
+    <tr><td>Baseline</td><td class="num">2 463</td><td class="num">10 863</td><td class="num bad">0.00</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td></tr>
+    <tr class="pick"><td>Advanced</td><td class="num">2 557</td><td class="num bad">20 216</td><td class="num good">1.00</td><td class="num">5.00</td><td class="num">461 B</td><td class="num">0</td></tr>
+  </table>
+  <p class="code-label" style="margin:16px 0 4px">LONG-CONTEXT STRESS — 1 conversation · 16 lượt dài · 3 câu recall</p>
+  <table class="tbl sm">
+    <tr><th>Agent</th><th class="num">Agent tokens</th><th class="num">Prompt tokens</th><th class="num">Recall</th><th class="num">Quality</th><th class="num">Memory growth</th><th class="num">Compactions</th></tr>
+    <tr><td>Baseline</td><td class="num">2 587</td><td class="num">21 484</td><td class="num bad">0.00</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td></tr>
+    <tr class="pick"><td>Advanced</td><td class="num">2 626</td><td class="num good">8 772</td><td class="num good">1.00</td><td class="num">5.00</td><td class="num">295 B</td><td class="num">8</td></tr>
+  </table>
+  <div class="grid g2 mt-m" style="gap:34px">
+    <div>
+      <p class="code-label">PROMPT TOKENS — STANDARD (ngắn, 0 lần nén)</p>
+      <div class="bar-row"><span class="lab">Baseline</span><div class="bar"><i class="b" style="width:50.6%"></i></div><span class="val">10 863</span></div>
+      <div class="bar-row"><span class="lab">Advanced</span><div class="bar"><i class="a" style="width:94.1%"></i></div><span class="val bad">20 216</span></div>
+    </div>
+    <div>
+      <p class="code-label">PROMPT TOKENS — STRESS (dài, 8 lần nén)</p>
+      <div class="bar-row"><span class="lab">Baseline</span><div class="bar"><i class="b" style="width:100%"></i></div><span class="val">21 484</span></div>
+      <div class="bar-row"><span class="lab">Advanced</span><div class="bar"><i class="a" style="width:40.8%"></i></div><span class="val good">8 772</span></div>
+    </div>
+  </div>
+  <div class="strip">Agent tokens gần bằng nhau (2 557 vs 2 463; 2 626 vs 2 587) ⇒ mức giảm ở Stress đến từ <b>ngữ cảnh được nén</b>, không phải từ việc bỏ bớt hội thoại. Hai lần chạy liên tiếp cho đầu ra giống hệt từng ký tự.</div>
+  <div class="deck-footer"><span class="mono">benchmark.py · 2 runs identical</span><span class="slide-number" data-current="11" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Kết quả. Cross-session recall: Baseline 0.00, Advanced 1.00 ở cả hai suite — mười bốn trên mười bốn câu và ba trên ba.</p>
+    <p>Phần thú vị nằm ở cột prompt, và nó đảo chiều. Ở Standard — hội thoại ngắn — Advanced tốn <strong>nhiều hơn</strong> gần gấp đôi, vì mỗi lượt mang thêm User.md và chưa có lần nén nào. Ở Stress — thread dài — Advanced chỉ còn khoảng 41% so với Baseline, sau tám lần nén.</p>
+    <p>Điều kiện để tin mức giảm này: agent tokens gần như bằng nhau, nghĩa là hai agent thực sự nói chuyện cùng một lượng; phần chênh nằm hoàn toàn ở ngữ cảnh. Và mình chạy benchmark hai lần, kết quả giống hệt.</p>
+  </aside>
+</section>
+
+<!-- ================= 12. PROS / CONS ================= -->
+<section class="slide roomy" data-title="Đánh giá ưu nhược">
+  <p class="kicker">// 06 · đánh giá tổng quan</p>
+  <h2 class="h2">Ưu và nhược — <span class="accent">mỗi ý kèm bằng chứng</span></h2>
+  <div class="grid g2" style="gap:28px">
+    <div class="card card-accent" style="border-top-color:var(--good)">
+      <h4 class="good">Ưu điểm</h4>
+      <ul>
+        <li><b>Nhớ qua phiên thật:</b> recall 1.00 so với 0.00 — <span class="fn">User.md</span> sống qua instance mới (<span class="fn">test_cross_session_recall</span>).</li>
+        <li><b>Rẻ ở thread dài:</b> prompt −59% với agent tokens gần bằng nhau ⇒ lợi ích đến từ nén, không phải bỏ hội thoại.</li>
+        <li><b>Correction đúng nghĩa:</b> file chỉ giữ giá trị hiện tại; câu hỏi, câu đùa, nơi đi họp không ghi đè fact thật.</li>
+        <li><b>Không lẫn user/thread:</b> khoá <span class="fn">user_id\x00thread_id</span>, đường dẫn slug + hash + <span class="fn">is_relative_to</span>.</li>
+        <li><b>Tái hiện được:</b> state tạm riêng mỗi suite; hai lần chạy giống hệt; chi phí bộ nhớ đo được (461 B / 295 B).</li>
+      </ul>
+    </div>
+    <div class="card card-accent" style="border-top-color:var(--bad)">
+      <h4 class="bad">Nhược điểm</h4>
+      <ul>
+        <li><b>Đắt ở hội thoại ngắn:</b> prompt ×1,9 (20 216 vs 10 863) vì mỗi lượt mang User.md mà chưa nén được gì.</li>
+        <li><b>Độ phủ trích fact phụ thuộc cách diễn đạt:</b> regex + từ khoá; thử 26 ca ngoài dataset (15/21 → 26/26 sau sửa) nhưng do chính tôi viết, chưa có held-out set độc lập.</li>
+        <li><b>Summary mất nội dung không-phải-fact:</b> chỉ giữ fact khớp luật + 60 ký tự đầu; phần diễn giải tin tức ở Stress bị rút gọn mạnh.</li>
+        <li><b>Không có decay / confidence:</b> fact sai chỉ biến mất khi bị ghi đè; field danh sách chỉ tăng.</li>
+        <li><b>Nén theo vị trí:</b> ranh giới cắt cứng, tin quan trọng ở giữa không được ưu tiên.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="strip"><b>Trade-off cốt lõi:</b> Advanced đánh đổi <i>chi phí cố định mỗi lượt</i> (User.md + summary) lấy <i>chi phí tăng chậm theo độ dài</i>. Điểm hoà vốn nằm giữa hai suite — chưa được xác định chính xác vì chỉ có hai điểm đo.</div>
+  <div class="grid g3 mt-m" style="gap:22px">
+    <div class="kpi"><div class="v bad" style="font-size:48px">+86%</div><div class="l">prompt, hội thoại ngắn (Standard)</div></div>
+    <div class="kpi"><div class="v good" style="font-size:48px">−59%</div><div class="l">prompt, thread dài (Stress, 8 lần nén)</div></div>
+    <div class="kpi"><div class="v" style="font-size:48px">461 B · 295 B</div><div class="l">memory growth (Standard · Stress); Baseline = 0</div></div>
+  </div>
+  <div class="deck-footer"><span class="mono">evaluation</span><span class="slide-number" data-current="12" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Đánh giá tổng quan. Về ưu điểm, mỗi ý đều có bằng chứng đi kèm: recall, prompt, correction, tách user, và khả năng tái hiện.</p>
+    <p>Về nhược điểm, mình muốn nói thẳng. Một là chi phí ở hội thoại ngắn: gấp gần hai lần. Hai là bộ trích fact dựa trên regex nên phụ thuộc cách diễn đạt. Ba là summary chỉ giữ những gì khớp luật cộng sáu mươi ký tự đầu, nên phần diễn giải dài bị mất. Bốn là chưa có cơ chế quên hay độ tin cậy. Năm là nén theo vị trí.</p>
+    <p>Trade-off cốt lõi nằm ở dải dưới: chi phí cố định mỗi lượt đổi lấy chi phí tăng chậm. Mình chỉ có hai điểm đo nên chưa vẽ được đường hoà vốn — đó cũng là một hướng cải thiện.</p>
+  </aside>
+</section>
+
+<!-- ================= 13. RELIABILITY ================= -->
+<section class="slide roomy" data-title="Độ tin cậy của số liệu">
+  <p class="kicker">// 06 · độ tin cậy</p>
+  <h2 class="h2">Điểm tuyệt đối <span class="accent">chưa phải bằng chứng tổng quát</span></h2>
+  <table class="tbl sm">
+    <tr><th style="width:21%">Con số</th><th style="width:43%">Vì sao chưa nên tin tuyệt đối</th><th>Cách kiểm</th></tr>
+    <tr><td>Recall 1.00 · Quality 5.00</td><td>Luật trích fact được viết <b>sau khi đối chiếu chính dataset</b> ⇒ rủi ro overfit. Người chấm có thể đổi tên, ID, cách diễn đạt.</td><td>Held-out set diễn đạt khác; báo recall riêng và nhìn khoảng cách</td></tr>
+    <tr><td>Recall = so khớp chuỗi</td><td>Response nêu cả giá trị cũ lẫn mới vẫn ghi điểm dù sai ý nghĩa.</td><td>Thêm <span class="fn">forbidden_contains</span>: giá trị cũ không được xuất hiện</td></tr>
+    <tr><td>Quality 0–5</td><td><span class="fn">4·coverage + 0.5 + 0.5</span> không đo ngữ nghĩa hay văn phong; thưởng câu ngắn bất kể nội dung.</td><td>LLM-judge hoặc rubric thủ công trên một mẫu</td></tr>
+    <tr><td>Token</td><td><span class="fn">estimate_tokens</span> = <span class="fn">ceil(len/4)</span>, không phải tokenizer thật; tiếng Việt thường lệch.</td><td>So với tokenizer thật, báo sai số</td></tr>
+    <tr><td>Offline</td><td>Response là template từ field, không phải LLM — chỉ kiểm chứng kiến trúc memory.</td><td>Live mode (bonus) để so offline với live</td></tr>
+  </table>
+  <div class="grid g2 mt-m" style="gap:26px">
+    <div class="card card-accent" style="border-top-color:var(--warn)">
+      <h4 class="warn">Lỗi thật bắt được khi dò tay với Stress</h4>
+      <ul>
+        <li>Turn 14: "<i>Lúc đầu mình nói hiện ở Huế… cập nhật từ Huế sang Đà Nẵng</i>" ⇒ code lấy <b>địa danh đầu tiên</b> → hồ sơ giữ <b>Huế</b>.</li>
+        <li>"3 bullet" bị rút thành "bullet"; "Nghề nghiệp <i>thì</i> vẫn là…" không khớp pattern.</li>
+      </ul>
+    </div>
+    <div class="card card-accent" style="border-top-color:var(--good)">
+      <h4 class="good">Cách sửa</h4>
+      <ul>
+        <li><span class="fn">_MOVE_PATTERN</span> (lấy địa danh cuối) và <span class="fn">_OLD_MARKER</span> (bỏ mốc cũ đứng trước địa danh) trong <span class="fn">_extract_location</span>.</li>
+        <li><span class="fn">_STYLE_KEYWORDS</span> giữ nguyên chữ "3 bullet"; thêm <span class="fn">(?:thì\s+)?</span> vào pattern nghề.</li>
+        <li><i>Phát hiện bằng dò thủ công trước khi chạy test</i>; sau sửa, recall Stress = 1.00.</li>
+      </ul>
+    </div>
+  </div>
+  <div class="deck-footer"><span class="mono">validity</span><span class="slide-number" data-current="13" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Trang này mình coi là quan trọng nhất. Recall 1.00 và quality 5.00 nhìn rất đẹp, nhưng mình phải nói rõ vì sao chưa nên tin tuyệt đối.</p>
+    <p>Lý do lớn nhất: bộ luật trích fact được viết sau khi mình đối chiếu với chính dataset này. Điểm tuyệt đối trên dữ liệu đã nhìn không chứng minh được khả năng tổng quát; người chấm hoàn toàn có thể dùng cách diễn đạt khác. Test cá nhân của mình có một ca ngoài dataset nhưng chưa đủ.</p>
+    <p>Hai vấn đề của phép đo: recall so khớp chuỗi nên không bắt được fact đúng nhưng ngữ cảnh sai, và quality là heuristic.</p>
+    <p>Về lỗi thật: khi dò tay Stress, mình thấy turn mười bốn làm hồ sơ giữ Huế thay vì Đà Nẵng, vì code lấy địa danh đầu tiên. Mình phát hiện bằng đọc dữ liệu, không phải do test fail, và đã sửa bằng hai hằng số trong hàm <span class="mono">_extract_location</span>.</p>
+  </aside>
+</section>
+
+<!-- ================= 14. IMPROVEMENTS ================= -->
+<section class="slide roomy" data-title="Hướng cải thiện">
+  <p class="kicker">// 07 · đề xuất cải thiện</p>
+  <h2 class="h2">Sáu hướng, <span class="accent">xếp theo giá trị / chi phí</span> — mỗi hướng đều có cách đo</h2>
+  <table class="tbl sm">
+    <tr><th style="width:4%">#</th><th style="width:20%">Đề xuất</th><th style="width:27%">Chạm vào</th><th style="width:25%">Đo bằng</th><th>Rủi ro</th></tr>
+    <tr><td>1</td><td>Held-out set + paraphrase</td><td><span class="fn">benchmark.py</span> với file dữ liệu mới (không đụng raw-data)</td><td>Recall held-out vs recall hiện tại — khoảng cách = mức overfit</td><td>Công sức tạo dữ liệu</td></tr>
+    <tr><td>2</td><td>Chấm giá trị cũ bị cấm</td><td><span class="fn">recall_points</span> + trường <span class="fn">forbidden_contains</span></td><td>Tỉ lệ response chứa fact cũ</td><td>Phải gắn nhãn thủ công</td></tr>
+    <tr><td>3</td><td>Confidence threshold (B1)</td><td><span class="fn">extract_profile_updates</span> trả (giá trị, confidence); <span class="fn">_update_profile</span> lọc theo <span class="fn">config.confidence_threshold</span></td><td>Trước/sau: số fact nhiễu bị ghi vào User.md</td><td>Ngưỡng cao ⇒ bỏ sót fact thật</td></tr>
+    <tr><td>4</td><td>Compact theo độ quan trọng</td><td><span class="fn">summarize_messages</span> chấm điểm tin (số liệu, tên riêng, chỉ thị) thay vì cắt theo vị trí</td><td>Recall Stress đồng thời prompt tokens</td><td>Chấm điểm sai ⇒ mất ý</td></tr>
+    <tr><td>5</td><td>Memory decay (B2)</td><td>Thêm timestamp / tần suất cho mỗi dòng <span class="fn">User.md</span></td><td>Memory growth ↓ mà recall fact còn đúng không tụt</td><td>Quên nhầm fact còn đúng</td></tr>
+    <tr><td>6</td><td>Tokenizer thật + LLM extraction / summary sau cùng interface</td><td><span class="fn">estimate_tokens</span>; <span class="fn">build_chat_model</span> (live, B3)</td><td>So offline vs live: recall, token, chi phí</td><td>Chi phí, kết quả không xác định</td></tr>
+  </table>
+  <div class="grid g2 mt-m" style="gap:26px">
+    <div class="card card-soft"><h4>Làm trước: #1 và #2</h4><p>Hai việc này không đổi agent mà đổi <b>phép đo</b>: chúng cho biết các cải tiến còn lại có thật sự cải thiện hay chỉ làm đẹp con số trên dataset đã biết.</p></div>
+    <div class="card card-soft"><h4>Bổ sung phép đo trade-off</h4><p>Quét nhiều độ dài hội thoại (ví dụ 5 → 50 → 200 lượt) để vẽ <b>điểm hoà vốn</b> của compact, thay vì chỉ hai điểm Standard / Stress.</p></div>
+  </div>
+  <div class="deck-footer"><span class="mono">next steps</span><span class="slide-number" data-current="14" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Hướng cải thiện. Mình xếp theo giá trị trên chi phí, và mỗi hướng đều có một cách đo để biết nó có thật sự tốt hơn.</p>
+    <p>Hai việc đầu không đổi agent mà đổi phép đo: held-out set với cách diễn đạt khác, và chấm giá trị cũ bị cấm. Mình ưu tiên chúng vì chúng cho biết các cải tiến sau có đáng tin hay không.</p>
+    <p>Ba, bốn, năm là cải tiến cho chính agent: confidence threshold để giảm fact nhiễu, compact theo độ quan trọng thay vì theo vị trí, và decay để kiểm soát memory growth. Rủi ro của từng cái nằm ở cột cuối, ví dụ decay có thể quên nhầm fact còn đúng.</p>
+    <p>Sáu là bước ra khỏi mô phỏng: tokenizer thật và LLM thật sau cùng interface, để so offline với live.</p>
+  </aside>
+</section>
+
+<!-- ================= 15. CLOSE ================= -->
+<section class="slide roomy" data-title="Kết luận">
+  <p class="kicker">// kết luận</p>
+  <h2 class="h2">Ba điều mang về — và <span class="accent">cách kiểm lại mọi con số</span></h2>
+  <div class="grid g3">
+    <div class="card card-accent"><h4>1 · Persistent ≠ summary</h4><p>Hai lớp phục vụ hai việc: <span class="fn">User.md</span> nhớ người dùng qua phiên; summary nén lịch sử của một thread. Thiếu một trong hai là thiếu một chức năng.</p></div>
+    <div class="card card-accent"><h4>2 · Nén có điểm hoà vốn</h4><p>Hội thoại ngắn: Advanced đắt hơn (<span class="bad">+86%</span> prompt). Thread dài: rẻ hơn (<span class="good">−59%</span>). Quyết định có nên dùng bộ nhớ phụ thuộc độ dài điển hình của hội thoại.</p></div>
+    <div class="card card-accent"><h4>3 · Số đẹp ≠ bằng chứng tổng quát</h4><p>Recall 1.00 trên dữ liệu đã biết. Bước tiếp theo phải là held-out set và kiểm giá trị cũ bị cấm, trước khi nói về khả năng tổng quát.</p></div>
+  </div>
+  <div class="grid g2 mt-l" style="gap:26px">
+    <div>
+      <p class="code-label">// tái hiện từ root repo</p>
+<div class="code">python lab/tools/check_frozen.py      <span class="c"># FROZEN OK: 39/39</span>
+python lab/tools/test_lab.py -q       <span class="c"># 51 passed</span>
+python lab/src/benchmark.py           <span class="c"># 2 bảng; chạy lại giống hệt</span></div>
+    </div>
+    <div class="card card-soft">
+      <h4>Bằng chứng</h4>
+      <ul>
+        <li><span class="fn">lab/results/benchmark.txt</span> · <span class="fn">pytest-core.txt</span> (27 passed) · <span class="fn">pytest-student.txt</span> (4 passed)</li>
+        <li>Báo cáo: <span class="fn">report/individual/2A202603557_TranThaiHung.md</span></li>
+        <li>Code: <span class="fn">memory_store.py</span> · <span class="fn">agent_baseline.py</span> · <span class="fn">agent_advanced.py</span> · <span class="fn">benchmark.py</span></li>
+      </ul>
+    </div>
+  </div>
+  <div class="strip good-s" style="font-size:26px;text-align:center"><b>Q&amp;A</b> — hỏi sâu được về: <span class="fn">extract_profile_updates</span> · <span class="fn">CompactMemoryManager.append</span> · giao thức benchmark</div>
+  <div class="deck-footer"><span class="mono">Trần Thái Hưng · 2A202603557</span><span class="slide-number" data-current="15" data-total="15"></span></div>
+  <aside class="notes">
+    <p>Ba điều mang về. Một: persistent và summary là hai lớp khác nhau, phục vụ hai việc khác nhau. Hai: nén có điểm hoà vốn — ngắn thì đắt hơn, dài thì rẻ hơn. Ba: điểm tuyệt đối trên dữ liệu đã biết chưa phải bằng chứng tổng quát.</p>
+    <p>Mọi con số trong buổi này tái hiện được bằng ba lệnh ở dưới, từ root repo. Log nằm trong thư mục lab/results.</p>
+    <p>Mình sẵn sàng đào sâu bất kỳ hàm nào: bộ trích fact, hàm nén, hoặc giao thức benchmark. Cảm ơn mọi người.</p>
+  </aside>
+</section>
+
+</div>
+
+
+<script src="assets/runtime.js"></script>
+</body>
+</html>
