@@ -4,7 +4,7 @@
 
 - Họ và tên: Trần Thái Hưng
 - MSSV: 2A202603557
-- Link repo và commit code đã chạy: [ĐIỀN: link repo] · commit `[ĐIỀN: git rev-parse --short HEAD sau khi chạy xong]`
+- Link repo và commit code đã chạy: https://github.com/ghism137/K5-L3A-Track3-Day18-TranThaiHung-2A202603557-MemorySystems4Agent · commit `14b0d89` (`git rev-parse --short HEAD`). Code, test và log trong commit này là bản đã chạy; các commit sau đó chỉ sửa báo cáo.
 - Môi trường: Windows 11, Python 3.14.2, PowerShell. Cài đặt và chạy từ root repo:
 
 ```powershell
@@ -140,4 +140,3 @@ Phần còn thiếu: chưa có cơ chế decay và confidence (bonus B1, B2); ch
 **Khó khăn và quyết định:**
 - Chọn lưu fact có cấu trúc thay vì lưu nguyên câu, để correction thay được giá trị cũ và file nhỏ.
 - Chọn nén theo vị trí (giữ `keep_messages` tin cuối) kèm trích fact, thay vì xoá lịch sử cũ hay nối nguyên văn vào summary; hai cách sau lần lượt mất fact hoặc không giảm token.
-- Trong quá trình làm, `docs/RULES.md` trong working tree bị lệch so với `FROZEN.sha256`; tôi khôi phục từ bản đề trước khi chạy test, không sửa manifest. Sau khi khôi phục, `python lab/tools/check_frozen.py` báo `FROZEN OK: 39/39 protected files match` (kiểm lại ngày 2026-12-02).
