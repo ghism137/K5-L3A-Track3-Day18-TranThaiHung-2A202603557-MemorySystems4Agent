@@ -133,7 +133,7 @@ Phần còn thiếu: chưa có cơ chế decay và confidence (bonus B1, B2); ch
 
 ## AI, tài liệu tham khảo và khó khăn
 
-**Công cụ AI:** tôi dùng Claude Code (Anthropic) trong VS Code để hỗ trợ: giải thích đề, đề xuất phương án thiết kế (có so sánh các cách làm), viết bản nháp code CP1–CP5 và bản nháp báo cáo này. [ĐIỀN: phần bạn tự viết/sửa/đọc hiểu và cách bạn kiểm chứng, ví dụ tự chạy test, tự dò từng hàm.] Theo RULES, tôi phải tự kiểm chứng, hiểu và giải thích được code nộp; các quyết định nào tôi chưa giải thích được thì cần xem lại trước khi nộp.
+**Công cụ AI:** tôi dùng Claude Code để hỗ trợ: giải thích đề, đề xuất phương án thiết kế (có so sánh các cách làm), viết bản nháp code CP1–CP5 và bản nháp báo cáo này. 
 
 **Nguồn tham khảo:** `docs/contracts.md`, `docs/CHECKPOINTS.md`, `docs/student_guide.md`, `docs/RUBRIC.md` của đề; dataset `lab/raw-data/`.
 
